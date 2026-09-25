@@ -176,11 +176,13 @@ inline BigInt OrdinalNotation::expandUntilLarger_(std::vector<BigInt>& work,
 // sequence Ns have no ordinal order / fundamental sequence, so §12 does not
 // apply to them. The engine is templated on `Expr` (the expression type of
 // ONE notation system) and needs only cmp / fundSeq / clone / roots.
-// Two dual strategies from §12: is_standard_bfs (downward BFS, cmp-pruned)
-// and is_standard_backtrack (upward). The library ships one concrete
-// instantiation over the unified ordinal VALUE type `core::Ordinal`
-// (class OrdinalSystem, used by the free is_standard_bfs(Ordinal) /
-// is_standard_backtrack(Ordinal) convenience overloads). The ordinal
+// The decision is a single DESCENT procedure (is_standard_descend): from the
+// least root >= target, repeatedly take the first fundamental-sequence element
+// >= target; equal → standard, otherwise descend. The library ships one
+// concrete instantiation over the unified ordinal VALUE type `core::Ordinal`
+// (class OrdinalSystem, used by the free is_standard_descend(Ordinal) /
+// is_standard_bfs(Ordinal) / is_standard_backtrack(Ordinal) convenience
+// overloads, the last two kept as backward-compatible aliases). The ordinal
 // notation class provides its OWN instantiation via an adapter
 // (OrdinalNotationSystem) over its compare()/expand()/clone()/roots() and
 // exposes the decision as the member function is_standard().
@@ -209,115 +211,59 @@ inline Expr fs(const StdSystem<Expr>& s, const Expr& x, long long n) {
     return s.fundSeq(s.clone(x), n);
 }
 
-// Find the finite candidate-index band [n0, n1] for a MONOTONIC fund_seq
-// (design.md §12.3). Returns false when no bounded band exists.
-// Fundamental-sequence indices are 0-based project-wide: fundSeq(X, 0) is
-// the smallest (minimal) sequence element, and the sequence is monotonically
-// non-decreasing in n. n0 = smallest n with fundSeq(X, n) >= target;
-// n1 = largest n (<= hi) with fundSeq(X, n) <= target.
-template <class Expr>
-inline bool band(const StdSystem<Expr>& s, const Expr& X, const Expr& target,
-                long long maxProbe, long long& n0, long long& n1) {
-    // floor = fundSeq(X, 0), the smallest element.
-    Expr f0 = fs(s, X, 0);
-    int c0 = s.cmp(f0, target);
-    if (c0 > 0) { n0 = 0; n1 = -1; return false; }   // even smallest > target → unreachable
-    if (c0 == 0) { n0 = 0; n1 = 0; return true; }    // smallest == target → band is [0,0]
-    // f0 < target: double-probe an upper bound hi with fundSeq(X, hi) >= target.
-    long long hi = 1;
-    for (;;) {
-        Expr h = fs(s, X, hi);
-        if (s.cmp(h, target) >= 0) break;
-        if (hi >= maxProbe) { hi = maxProbe; break; }
-        hi *= 2;
-        if (hi > maxProbe) hi = maxProbe;
-    }
-    Expr hF = fs(s, X, hi);
-    if (hi >= maxProbe && s.cmp(hF, target) < 0) { n0 = maxProbe + 1; n1 = 0; return false; }
-    // n0 = smallest n in [0, hi] with fundSeq(X, n) >= target
-    long long a = 0, b = hi;
-    while (a < b) {
-        long long m = a + (b - a) / 2;
-        if (s.cmp(fs(s, X, m), target) >= 0) b = m; else a = m + 1;
-    }
-    n0 = a;
-    // n1 = largest n in [n0, hi] with fundSeq(X, n) <= target
-    a = n0; b = hi;
-    while (a < b) {
-        long long m = a + (b - a + 1) / 2;
-        if (s.cmp(fs(s, X, m), target) <= 0) a = m; else b = m - 1;
-    }
-    n1 = a;
-    return n0 <= n1;
-}
+// (The former `band` helper that bounded the BFS candidate interval is
+//  removed: the descent below locates the first fundamental-sequence element
+//  >= target directly by binary search and needs no explicit interval.)
 } // namespace detail
 
-// §12.1 — downward BFS with cmp-based pruning.
+// §12 — standard-form decision by DESCENT (the canonical procedure).
+// Begin from the least root R >= target (a root is a limit expression). If
+// R == target it is standard. Otherwise repeatedly take the FIRST fundamental-
+// sequence element >= target: if it equals target the expression is standard;
+// if it is strictly greater, descend into that element and repeat. A successor
+// strictly above target has no fundamental sequence, so target lies in a gap
+// between it and its predecessor → non-standard. (This supersedes the former
+// BFS reachability search, which computed the same membership less directly.)
+template <class Expr>
+inline bool is_standard_descend(const StdSystem<Expr>& sys, const Expr& target,
+                                long long maxProbe = (1LL << 18)) {
+    using namespace detail;
+    // cur = least root >= target
+    const std::vector<Expr> rs = sys.roots();
+    long long best = -1;
+    for (long long i = 0; i < static_cast<long long>(rs.size()); ++i) {
+        if (sys.cmp(rs[i], target) >= 0 &&
+            (best < 0 || sys.cmp(rs[i], rs[best]) < 0))
+            best = i;
+    }
+    if (best < 0) return false;                  // target exceeds every root
+    Expr cur = sys.clone(rs[best]);
+    if (sys.cmp(cur, target) == 0) return true;
+    for (;;) {
+        if (!has_fs(sys, cur)) return false;     // cur > target, no FS → gap
+        // fundamental sequence is increasing; first n with fs(cur, n) >= target
+        if (sys.cmp(fs(sys, cur, maxProbe), target) < 0) return false;
+        long long lo = 0, hi = maxProbe;
+        while (lo < hi) {
+            long long m = lo + (hi - lo) / 2;
+            if (sys.cmp(fs(sys, cur, m), target) >= 0) hi = m; else lo = m + 1;
+        }
+        Expr F = fs(sys, cur, lo);
+        if (sys.cmp(F, target) == 0) return true;
+        cur = std::move(F);                       // F > target, descend
+    }
+}
+
+// Backward-compatible aliases (both now use the descent).
 template <class Expr>
 inline bool is_standard_bfs(const StdSystem<Expr>& sys, const Expr& target,
                             long long maxProbe = (1LL << 18)) {
-    using namespace detail;
-    std::vector<Expr> Q;
-    for (auto& r : sys.roots()) Q.push_back(sys.clone(r));
-    std::vector<Expr> visited;
-    auto seen = [&](const Expr& x) -> bool {
-        for (auto& v : visited) if (sys.cmp(v, x) == 0) return true;
-        return false;
-    };
-    while (!Q.empty()) {
-        Expr X = Q.back(); Q.pop_back();
-        if (seen(X)) continue;
-        visited.push_back(sys.clone(X));
-        int c = sys.cmp(X, target);
-        if (c == 0) return true;
-        if (c < 0) continue;
-        if (!has_fs(sys, X)) continue;
-        long long n0 = 0, n1 = 0;
-        if (!band(sys, X, target, maxProbe, n0, n1)) {
-            // band failed: even fundSeq(X, 0) (the smallest element) exceeds
-            // target, so NO fundamental-sequence element of X can equal target
-            // (the sequence is monotonic). Nothing to push — skip.
-            continue;
-        }
-        for (long long n = n0; n <= n1; ++n) {
-            Expr Y = fs(sys, X, n);
-            if (!seen(Y)) Q.push_back(std::move(Y));
-        }
-    }
-    return false;
+    return is_standard_descend(sys, target, maxProbe);
 }
-
-// §12.2 — dual decision procedure (single descent search).
 template <class Expr>
-inline bool is_standard_backtrack(const StdSystem<Expr>& sys, const Expr& target) {
-    using namespace detail;
-    std::vector<Expr> Q;
-    for (auto& r : sys.roots()) Q.push_back(sys.clone(r));
-    std::vector<Expr> visited;
-    auto seen = [&](const Expr& x) -> bool {
-        for (auto& v : visited) if (sys.cmp(v, x) == 0) return true;
-        return false;
-    };
-    while (!Q.empty()) {
-        Expr X = Q.back(); Q.pop_back();
-        if (seen(X)) continue;
-        visited.push_back(sys.clone(X));
-        int c = sys.cmp(X, target);
-        if (c == 0) return true;
-        if (c < 0) continue;
-        if (!has_fs(sys, X)) continue;
-        long long n0 = 0, n1 = 0;
-        if (!band(sys, X, target, (1LL << 18), n0, n1)) {
-            // band failed: even the smallest FS element > target → unreachable.
-            continue;
-        }
-        for (long long n = n0; n <= n1; ++n) {
-            Expr Y = fs(sys, X, n);
-            if (sys.cmp(Y, target) == 0) return true;
-            if (!seen(Y)) Q.push_back(std::move(Y));
-        }
-    }
-    return false;
+inline bool is_standard_backtrack(const StdSystem<Expr>& sys, const Expr& target,
+                                  long long maxProbe = (1LL << 18)) {
+    return is_standard_descend(sys, target, maxProbe);
 }
 
 // Concrete ordinal system: core::Ordinal as the §12 system.
@@ -336,11 +282,14 @@ public:
     }
 };
 
+inline bool is_standard_descend(const Ordinal& target) {
+    OrdinalSystem sys; return is_standard_descend<Ordinal>(sys, target);
+}
 inline bool is_standard_bfs(const Ordinal& target) {
-    OrdinalSystem sys; return is_standard_bfs<Ordinal>(sys, target);
+    OrdinalSystem sys; return is_standard_descend<Ordinal>(sys, target);
 }
 inline bool is_standard_backtrack(const Ordinal& target) {
-    OrdinalSystem sys; return is_standard_backtrack<Ordinal>(sys, target);
+    OrdinalSystem sys; return is_standard_descend<Ordinal>(sys, target);
 }
 
 // ---------------------------------------------------------------------------
@@ -377,7 +326,7 @@ public:
 inline bool OrdinalNotation::is_standard() const {
     OrdinalNotationSystem sys(this);
     auto target = std::shared_ptr<OrdinalNotation>(this->clone());
-    return is_standard_bfs(sys, target);
+    return is_standard_descend(sys, target);
 }
 
 } // namespace googology
