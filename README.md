@@ -10,7 +10,7 @@
 > and golden `tests/vectors/`.
 
 > **当前版本 / Current version**: `v0.2.0` — 发布以 git tag 提供，见
-> [Releases](https://github.com/no-name5844/GoogologyLib/releases)。
+> [Releases](https://github.com/GoogologyLib/GoogologyLib/releases)。
 
 ---
 
@@ -136,3 +136,5 @@ std::cout << k.expand(1);     // one rewrite step -> "2 ^ (2 ^^ 2)"
 
 完整文本见 [LICENSE](./LICENSE)。各语言分支的源文件可含 SPDX 标识
 `SPDX-License-Identifier: MIT`。
+
+
